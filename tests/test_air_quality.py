@@ -1,6 +1,7 @@
 import hashlib
 import io
 import zipfile
+from urllib.error import HTTPError
 
 import numpy as np
 import pandas as pd
@@ -297,3 +298,71 @@ def test_download_tolerates_concurrent_writer(tmp_path):
 
     assert all(path.read_bytes() == source.read_bytes() for path in paths)
     assert list(paths[0].parent.glob("*.part")) == []
+
+
+def flaky_urlretrieve(source, failures):
+    """Raise each error in ``failures`` in turn, then copy ``source``."""
+    import shutil
+
+    calls = []
+
+    def fake(url, target):
+        calls.append(url)
+        if len(calls) <= len(failures):
+            raise failures[len(calls) - 1]
+        shutil.copyfile(source, target)
+
+    return fake, calls
+
+
+def http_error(code, msg):
+    return HTTPError("https://example.test", code, msg, None, None)
+
+
+def test_download_retries_transient_http_errors(tmp_path, monkeypatch):
+    source = write_uci_archive(tmp_path / "source.zip", {"A": station_csv("A", [])})
+    fake, calls = flaky_urlretrieve(source, [http_error(502, "Bad Gateway")] * 2)
+    monkeypatch.setattr("preprocessing.air_quality.urlretrieve", fake)
+
+    archive = download_air_quality(
+        tmp_path / "raw",
+        url="https://example.test",
+        sha256=sha256(source),
+        retry_delays=(0, 0),
+    )
+
+    assert archive.read_bytes() == source.read_bytes()
+    assert len(calls) == 3
+
+
+def test_download_gives_up_after_last_retry(tmp_path, monkeypatch):
+    source = write_uci_archive(tmp_path / "source.zip", {"A": station_csv("A", [])})
+    fake, calls = flaky_urlretrieve(source, [http_error(502, "Bad Gateway")] * 3)
+    monkeypatch.setattr("preprocessing.air_quality.urlretrieve", fake)
+
+    with pytest.raises(HTTPError, match="Bad Gateway"):
+        download_air_quality(
+            tmp_path / "raw",
+            url="https://example.test",
+            sha256=sha256(source),
+            retry_delays=(0, 0),
+        )
+
+    assert len(calls) == 3
+    assert list((tmp_path / "raw").rglob("*.part")) == []
+
+
+def test_download_does_not_retry_client_errors(tmp_path, monkeypatch):
+    source = write_uci_archive(tmp_path / "source.zip", {"A": station_csv("A", [])})
+    fake, calls = flaky_urlretrieve(source, [http_error(404, "Not Found")])
+    monkeypatch.setattr("preprocessing.air_quality.urlretrieve", fake)
+
+    with pytest.raises(HTTPError, match="Not Found"):
+        download_air_quality(
+            tmp_path / "raw",
+            url="https://example.test",
+            sha256=sha256(source),
+            retry_delays=(0, 0),
+        )
+
+    assert len(calls) == 1

@@ -12,6 +12,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.request import urlretrieve
 
 import numpy as np
@@ -26,6 +27,8 @@ AIR_QUALITY_URL = (
 AIR_QUALITY_SHA256 = "b04da438b2f331ac0ffd45aebdfec0d20d2367feb5f6948c4b1f7ce1191e33c4"
 STATION_ARCHIVE = "PRSA2017_Data_20130301-20170228.zip"
 TIMESTAMP_PARTS = ["year", "month", "day", "hour"]
+# Seconds to wait before each retry of a failed download.
+DOWNLOAD_RETRY_DELAYS = (5.0, 15.0, 45.0)
 
 
 def _sha256(path: Path) -> str:
@@ -37,6 +40,7 @@ def download_air_quality(
     *,
     url: str = AIR_QUALITY_URL,
     sha256: str = AIR_QUALITY_SHA256,
+    retry_delays: tuple[float, ...] = DOWNLOAD_RETRY_DELAYS,
 ) -> Path:
     """Download the UCI archive once and verify its checksum.
 
@@ -45,6 +49,9 @@ def download_air_quality(
             ``raw_dir / "beijing_air_quality" / "uci_501.zip"``.
         url: Source URL. Any scheme supported by ``urllib`` works.
         sha256: Expected hex digest of the archive.
+        retry_delays: Seconds to wait before each retry after a transient
+            failure: an HTTP 429 or 5xx response, a connection error, or a
+            timeout. Other HTTP errors are raised at once.
 
     Returns:
         Path to the verified archive. An existing file is reused without network
@@ -54,6 +61,8 @@ def download_air_quality(
         ValueError: If the existing or downloaded file does not match ``sha256``.
             A mismatching download is deleted; an existing file is left in place
             for inspection.
+        urllib.error.URLError: If the download fails with a non-transient
+            HTTP error, or still fails after the last retry.
     """
     path = Path(raw_dir) / "beijing_air_quality" / "uci_501.zip"
     if path.exists():
@@ -69,7 +78,7 @@ def download_air_quality(
     ) as handle:
         partial = Path(handle.name)
     try:
-        urlretrieve(url, partial)
+        _retrieve(url, partial, retry_delays)
         digest = _sha256(partial)
         if digest != sha256:
             raise ValueError(f"SHA-256 of {url} is {digest}, expected {sha256}")
@@ -77,6 +86,25 @@ def download_air_quality(
     finally:
         partial.unlink(missing_ok=True)
     return path
+
+
+def _is_transient(error: OSError) -> bool:
+    if isinstance(error, HTTPError):
+        return error.code == 429 or error.code >= 500
+    return isinstance(error, (URLError, ConnectionError, TimeoutError))
+
+
+def _retrieve(url: str, target: Path, retry_delays: tuple[float, ...]) -> None:
+    # The UCI server occasionally answers 502 Bad Gateway; a short backoff
+    # keeps one bad response from failing the whole book build.
+    for delay in (*retry_delays, None):
+        try:
+            urlretrieve(url, target)
+            return
+        except OSError as error:
+            if delay is None or not _is_transient(error):
+                raise
+            time.sleep(delay)
 
 
 def _move_into_place(partial: Path, path: Path, sha256: str, attempts: int = 50) -> None:
