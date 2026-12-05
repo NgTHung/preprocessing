@@ -1,10 +1,15 @@
+import logging
+import warnings
+
 import numpy as np
 import pandas as pd
+from tqdm import TqdmWarning
 
 from preprocessing.ag_news import (
     audit_text_split,
     count_overlap,
     nearest_train_similarity,
+    quiet_hub_messages,
 )
 
 
@@ -85,3 +90,16 @@ def test_nearest_train_similarity_handles_empty_test_text():
 
     assert nearest["cosine"].tolist() == [0.0, 0.0]
     assert nearest["train_position"].tolist() == [-1, -1]
+
+
+def test_quiet_hub_messages_keeps_errors_and_drops_advisories():
+    quiet_hub_messages()
+    hub_logger = logging.getLogger("huggingface_hub")
+    assert hub_logger.getEffectiveLevel() == logging.ERROR
+    assert logging.getLogger("datasets").getEffectiveLevel() == logging.ERROR
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        quiet_hub_messages()
+        warnings.warn("IProgress not found. Please update jupyter and ipywidgets.", TqdmWarning)
+        warnings.warn("unrelated tqdm warning", TqdmWarning)
+    assert [str(w.message) for w in caught] == ["unrelated tqdm warning"]
