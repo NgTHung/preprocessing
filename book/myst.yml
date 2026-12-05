@@ -23,3 +23,5 @@ project:
         - file: report.md
 site:
   template: book-theme
+  options:
+    style: zoom.css
