@@ -103,7 +103,7 @@ include encoding residue. It supports these points for the preprocessing chapter
   training article at TF-IDF cosine 0.9 or above, and roughly a tenth of those pairs
   carry different topics, about half of them Business against Sci/Tech
   ([`agreement_by_similarity`](#tbl-agreement-by-similarity),
-  [`conflict_pairs`](#tbl-agreement-by-similarity)). Test scores therefore include
+  [`conflict_pairs`](#tbl-agreement-by-similarity)). Test scores include
   some near-copies of training text, and label noise caps attainable accuracy.
   Near-duplicates within the training split were not searched.
 - Markup ([](#txt-eda-markup)). About a quarter of articles contain entities that lost
@@ -142,8 +142,8 @@ cross-validated effect of every decision. It supports these conclusions:
   act as topic cues. Removing the agency tags and datelines lowers macro-F1 against
   the full pipeline on four of five folds, by more than the fold standard deviation of
   the difference on average ([`wire_tag_folds`](#tbl-txt-pre-normalization-cv)). The
-  source shortcut found in the EDA is therefore measurable, but smaller than the gain
-  from normalization. Scores with the markers kept overstate accuracy on text from
+  source shortcut found in the EDA is measurable but smaller than the gain from
+  normalization. Scores with the markers kept overstate accuracy on text from
   other sources.
 - Tokenization ([](#txt-pre-tokenization)). Word-level OOV on the test split is small
   by tokens and large by types, as Zipf's law predicts; characters and a 30,000-entry
@@ -199,8 +199,8 @@ cross-validated effect of every decision. It supports these conclusions:
 
 These conclusions have limits. The comparisons use a 30,000-article subset for
 runtime, and the Sentence Transformer comparison an 8,000-article subset because
-embeddings are computed on CPU in CI. The comparison of TF-IDF and embeddings
-therefore covers only 8,000 training articles and `LinearSVC`; it was not repeated
+embeddings are computed on CPU in CI. So the comparison of TF-IDF and embeddings
+covers only 8,000 training articles and `LinearSVC`; it was not repeated
 with more labeled data or with logistic regression. Choices were made greedily one
 decision at a time, so interactions between steps were not searched. Each test score
 comes from one fit on one split. Part-of-speech tags for the WordNet lemmatizer come
@@ -208,17 +208,17 @@ from lowercase text without punctuation, which lowers their accuracy.
 
 ## Comparing the two parts
 
-The two parts differ in data type, model, and metric, so their scores cannot be
-compared directly. Their findings can, and several of them repeat.
+The two parts use different data, models, and metrics, so their scores cannot be
+compared directly. Their findings can be, and several of them show up in both parts.
 
-- Preprocessing gains are small next to the baselines. The forecast removes a few
+- The gains from preprocessing are small next to the baselines. The forecast removes a few
   percent of the persistence error for PM2.5 and about one percent for PM10
   ([](#tbl-ts-summary-forecast)), and normalization raises text macro-F1 by less than
   one point ([](#tbl-txt-summary-decisions)). In both parts a simple baseline already
   captures most of the signal: the last observed hour for air quality, and raw word
   counts for news topics.
-- Steps that pool equivalent evidence help; steps that discard evidence or add sparse
-  features do not. Lowercasing and digit and symbol removal merge spellings of the same
+- The steps that helped pooled equivalent evidence, and the steps that discarded
+  evidence or added sparse features did not. Lowercasing and digit and symbol removal merge spellings of the same
   word, and the covariates add weather information the target's own history lacks.
   Stemming, stop-word removal for logistic regression, and the calendar and
   decomposition features change little. Bigrams and trigrams and the rolling-statistics
@@ -226,7 +226,7 @@ compared directly. Their findings can, and several of them repeat.
   features that add parameters faster than evidence; for the rolling windows the
   time-series chapter offers a similar explanation, regimes in long windows that do not
   recur, without testing it window by window.
-- Removing "noise" is a hypothesis to test, not a default. Markup cleanup on its own
+- Removing what looks like noise did not help by default. Markup cleanup on its own
   slightly lowers macro-F1, and the anomaly detectors flag hours that may record real
   pollution episodes, so the text pipeline keeps the cleanup only for interpretability
   and the time-series chapter flags anomalies without removing them.
@@ -244,9 +244,9 @@ compared directly. Their findings can, and several of them repeat.
   dependence limits the time series to one validation year, which yields one MAE per
   option and no spread, so small differences between lag spans cannot be ranked. Both
   parts score the test data once.
-- Large samples make significance cheap. All six topic pairs differ in length, most
+- With samples this large, almost every test is significant. All six topic pairs differ in length, most
   Granger pairs are significant, and the stationarity tests run on about 17,000 hours.
-  Both parts therefore report effect sizes alongside p-values: rank-biserial
+  Both parts report effect sizes alongside p-values: rank-biserial
   correlations, the share of residual variance removed, MAE skill, and paired macro-F1
   differences.
 - Each dataset carries a shortcut tied to how it was collected. AG News agency markers
