@@ -8,7 +8,6 @@ that keeps the method, the code, its output, and the interpretation together.
 Student name: Nguyễn Tuấn Hùng. Student ID (MSSV): 24127173.
 
 - [Published book](https://ngthung.github.io/preprocessing/)
-- [Course assignment](docs/preprocessing.md) (Vietnamese)
 
 ## Data
 
