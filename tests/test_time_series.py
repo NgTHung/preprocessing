@@ -17,7 +17,9 @@ from preprocessing.time_series import (
     gap_aware_acf,
     gap_aware_ljung_box,
     gap_aware_pacf,
+    newey_west_lags,
     pacf_lag_order,
+    phillips_perron,
     seeded_gap_mask,
     trailing_window_features,
 )
@@ -279,7 +281,7 @@ def test_cubic_spline_matches_scipy_and_differs_from_local_cubic():
     assert not np.allclose(local.iloc[[20, 50, 92]], spline.iloc[[20, 50, 92]])
 
 
-def test_local_polynomial_needs_neighbours_on_both_sides():
+def test_local_polynomial_needs_neighbors_on_both_sides():
     values = np.arange(12, dtype=float)
     values[[1, 9]] = np.nan
     filled = fill_gaps(hourly(values), "polynomial", order=2)
@@ -375,3 +377,52 @@ def test_trailing_windows_require_warmup_and_observed_share():
 def test_trailing_windows_reject_invalid_settings(windows, kwargs):
     with pytest.raises(ValueError):
         trailing_window_features(hourly(np.arange(10.0)), windows, **kwargs)
+
+
+def pp_series():
+    rng = np.random.default_rng(42)
+    walk = np.cumsum(rng.normal(size=400))
+    ar1 = np.zeros(1500)
+    shocks = rng.normal(size=1500)
+    for t in range(1, 1500):
+        ar1[t] = 0.8 * ar1[t - 1] + shocks[t]
+    small_steps = 1000 + np.cumsum(rng.normal(scale=1e-6, size=600))
+    return walk, ar1, small_steps
+
+
+# Reference statistics from arch.unitroot.PhillipsPerron(y, trend="c", lags=...)
+# (arch 9.0.0), recorded before the dependency was replaced by this helper.
+@pytest.mark.parametrize(
+    ("case", "lags", "expected_stat", "expected_lags"),
+    [
+        (0, None, -1.9947005945166378, 17),
+        (0, 5, -2.0769879993705187, 5),
+        (1, None, -11.787893031044929, 24),
+        (1, 5, -12.686264166102744, 5),
+        (2, None, -3.051534785900848, 19),
+        (2, 5, -3.0079211890493442, 5),
+    ],
+)
+def test_phillips_perron_matches_arch_statistic(case, lags, expected_stat, expected_lags):
+    result = phillips_perron(pp_series()[case], lags=lags)
+    assert result.stat == pytest.approx(expected_stat, rel=1e-9)
+    assert result.lags == expected_lags
+    assert result.nobs == len(pp_series()[case]) - 1
+
+
+def test_phillips_perron_pvalue_uses_mackinnon_surface():
+    walk, ar1, _ = pp_series()
+    # A random walk keeps the unit root; a stationary AR(1) rejects it.
+    assert phillips_perron(walk).pvalue == pytest.approx(0.28890152707574385, rel=1e-9)
+    assert phillips_perron(ar1).pvalue < 1e-10
+
+
+def test_phillips_perron_default_bandwidth():
+    assert newey_west_lags(17_519) == 44
+    assert newey_west_lags(100) == 12
+
+
+@pytest.mark.parametrize("values", [[1.0, 1.0, 1.0, 1.0], [1.0, np.nan, 2.0, 3.0], [1.0, 2.0]])
+def test_phillips_perron_rejects_degenerate_input(values):
+    with pytest.raises(ValueError):
+        phillips_perron(values)

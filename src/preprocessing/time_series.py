@@ -1,6 +1,7 @@
 """Gap-filling and dependence diagnostics that preserve a series' lag spacing."""
 
 from collections.abc import Sequence
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -255,6 +256,87 @@ def gap_aware_ljung_box(series: pd.Series, max_lag: int) -> pd.DataFrame:
     )
 
 
+def newey_west_lags(nobs: int) -> int:
+    """Default Newey-West bandwidth ``ceil(12 * (nobs / 100) ** 0.25)``."""
+    return int(np.ceil(12 * (nobs / 100) ** 0.25))
+
+
+class PhillipsPerronResult(NamedTuple):
+    """Outcome of :func:`phillips_perron`."""
+
+    stat: float
+    pvalue: float
+    lags: int
+    nobs: int
+
+
+def phillips_perron(values, lags: int | None = None) -> PhillipsPerronResult:
+    """Phillips-Perron unit-root test (Z-tau form) with a constant.
+
+    Fits ``x_t = a + rho * x_{t-1} + u_t`` by least squares and corrects the
+    t-statistic of ``rho - 1`` for serial correlation in ``u`` with the
+    Newey-West long-run variance (Bartlett weights ``1 - j / (lags + 1)``):
+
+    ``Z_tau = sqrt(g0 / L2) * (rho - 1) / se - 0.5 * (L2 - g0) / sqrt(L2) * n * se / s``
+
+    where ``n`` is the number of regression rows, ``s**2 = u'u / (n - 2)``,
+    ``g0 = u'u / n``, ``se`` the OLS standard error of ``rho``, and ``L2`` the
+    long-run variance of ``u``. Under the null hypothesis of a unit root,
+    ``Z_tau`` has the Dickey-Fuller distribution of the regression with a
+    constant, so the p-value is MacKinnon's (1994) approximation from
+    :func:`statsmodels.tsa.adfvalues.mackinnonp`. The regression uses the series
+    less its mean, which leaves ``rho`` unchanged and avoids losing precision when
+    the variation is small next to the level. The statistic equals that of
+    ``arch.unitroot.PhillipsPerron(values, trend="c")``; p-values can differ in
+    the third decimal because ``arch`` uses MacKinnon's (2010) response surface.
+
+    Args:
+        values: Complete series in time order (no missing values).
+        lags: Bartlett bandwidth; defaults to :func:`newey_west_lags` of the
+            series length.
+
+    Returns:
+        A :class:`PhillipsPerronResult` with ``stat``, ``pvalue``, ``lags``, and
+        ``nobs`` (regression rows).
+
+    Raises:
+        ValueError: If the series has fewer than 3 values, contains NaN or
+            infinity, or is constant, so that the coefficient variance is zero.
+    """
+    from statsmodels.tsa.adfvalues import mackinnonp
+
+    y = np.asarray(values, dtype=float)
+    if y.ndim != 1 or len(y) < 3:
+        raise ValueError("Phillips-Perron needs a one-dimensional series with at least 3 values")
+    if not np.isfinite(y).all():
+        raise ValueError("Phillips-Perron needs a complete series without NaN or infinity")
+    if lags is None:
+        lags = newey_west_lags(len(y))
+    centered = y - y.mean()
+    lagged, current = centered[:-1], centered[1:]
+    design = np.column_stack([lagged, np.ones_like(lagged)])
+    n, k = design.shape
+    coefficients, *_ = np.linalg.lstsq(design, current, rcond=None)
+    residuals = current - design @ coefficients
+    s2 = residuals @ residuals / (n - k)
+    # Variance of rho from the inverse of the centered lag's sum of squares.
+    lag_ss = float(((lagged - lagged.mean()) ** 2).sum())
+    if lag_ss <= 0 or s2 <= 0:
+        raise ValueError("Phillips-Perron is undefined for a constant series or a perfect fit")
+    se = np.sqrt(s2 / lag_ss)
+    gamma0 = residuals @ residuals / n
+    long_run = gamma0
+    for j in range(1, min(lags, n - 1) + 1):
+        long_run += 2 * (1 - j / (lags + 1)) * (residuals[j:] @ residuals[:-j]) / n
+    rho = coefficients[0]
+    statistic = np.sqrt(gamma0 / long_run) * (rho - 1) / se - 0.5 * (long_run - gamma0) / np.sqrt(
+        long_run
+    ) * (n * se / np.sqrt(s2))
+    return PhillipsPerronResult(
+        float(statistic), float(mackinnonp(statistic, regression="c", N=1)), int(lags), int(n)
+    )
+
+
 def seeded_gap_mask(
     series: pd.Series,
     fraction: float,
@@ -342,10 +424,10 @@ def _local_polynomial_fill(
         right = observed[after:after + half_window]
         if len(left) < half_window or len(right) < half_window:
             continue
-        neighbours = np.concatenate([left, right])
+        neighbors = np.concatenate([left, right])
         # Centring on the missing position keeps the fit well conditioned and
         # makes the intercept the fitted value at that position.
-        coefficients = np.polyfit(neighbours - position, values[neighbours], order)
+        coefficients = np.polyfit(neighbors - position, values[neighbors], order)
         filled[position] = coefficients[-1]
     return filled
 
