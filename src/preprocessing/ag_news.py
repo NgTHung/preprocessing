@@ -1,5 +1,6 @@
 """Acquisition and label-quality audit for the AG News topic dataset."""
 
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -27,13 +28,39 @@ def load_ag_news(
         integer ``label`` columns; ``label_names[label]`` gives the topic name.
         The published splits hold 120,000 training and 7,600 test articles.
     """
-    from datasets import load_dataset
+    quiet_hub_messages()
+    from datasets import disable_progress_bars, load_dataset
 
+    # Progress bars would only add download noise to the rendered notebooks.
+    disable_progress_bars()
     dataset = load_dataset(
         AG_NEWS_DATASET, revision=AG_NEWS_REVISION, cache_dir=str(cache_dir)
     )
     label_names = dataset["train"].features["label"].names
     return dataset["train"].to_pandas(), dataset["test"].to_pandas(), label_names
+
+
+def quiet_hub_messages() -> None:
+    """Suppress advisory console messages from the Hugging Face libraries.
+
+    These messages carry no information about the data: tqdm's notice that
+    ``ipywidgets`` is missing (progress bars are disabled anyway), the Hub's
+    advice to set ``HF_TOKEN`` for higher rate limits, the notice that a
+    transient HTTP error is being retried, and the ``datasets`` notice that an
+    unreachable Hub was replaced by the local cache. The cache path already
+    names the pinned revision, so the cached data are the same data. The Hub and
+    ``datasets`` loggers are set to errors only, so a request that still fails
+    raises as before. Call this before the first import of ``datasets`` or
+    ``sentence_transformers``.
+    """
+    from tqdm import TqdmWarning
+
+    warnings.filterwarnings("ignore", message="IProgress not found", category=TqdmWarning)
+    from datasets.utils import logging as datasets_logging
+    from huggingface_hub.utils import logging as hub_logging
+
+    hub_logging.set_verbosity_error()
+    datasets_logging.set_verbosity_error()
 
 
 def _empty(text: pd.Series) -> pd.Series:

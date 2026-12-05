@@ -5,6 +5,9 @@ project:
   description: "Time-series and text EDA, preprocessing, and impact assessment."
   authors:
     - name: "TODO: Student name and student ID"
+  github: https://github.com/NgTHung/preprocessing
+  bibliography:
+    - references.bib
   toc:
     - file: index.md
     - title: "Part (a): Time series"
