@@ -51,6 +51,11 @@ which the advanced Sentence Transformer section of the
 `requirements.txt` with pip needs
 `--extra-index-url https://download.pytorch.org/whl/cpu` for the same wheel.
 
+The analyses use only libraries the assignment allows or names. Methods that those
+libraries lack are implemented and tested in `src/preprocessing/`: the
+Phillips-Perron test, skip-gram Word2Vec with negative sampling, HTML text
+extraction with the standard library's `html.parser`, and the word-cloud layout.
+
 The text preprocessing notebook downloads its NLTK resources into
 `data/raw/nltk_data` and the
 [`sentence-transformers/all-MiniLM-L6-v2`](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)
@@ -78,7 +83,10 @@ The time-series notebooks load and checksum-verify the UCI archive automatically
 the text EDA notebook downloads AG News at the pinned revision through
 `preprocessing.ag_news.load_ag_news` and caches it under `data/raw/huggingface`. The UCI archive
 also contains unrelated files (`data.csv`, `test.csv`, and an image); the loader
-reads only the station archive inside it. Keep raw data,
+reads only the station archive inside it. The assignment prefers data hosted on
+Hugging Face or Kaggle; AG News comes from Hugging Face, while the air-quality data is
+downloaded from UCI, its original publisher, and neither dataset is pushed to the
+repository. Keep raw data,
 processed data, model weights, and caches out of Git. Store experiment exports in
 `outputs/`.
 
