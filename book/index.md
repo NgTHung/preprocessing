@@ -42,4 +42,4 @@ tokenization, stop-word removal, stemming, and vector representations change, an
 whether a topic classifier benefits.
 
 The [discussion](report.md) compares the evidence across both parts and states the
-limits of each conclusion.
+limits of each conclusion. Click any figure to enlarge it, and click again to close it.
