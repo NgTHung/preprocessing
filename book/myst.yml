@@ -4,7 +4,7 @@ project:
   title: "Data Preprocessing: Time Series and Text"
   description: "Time-series and text EDA, preprocessing, and impact assessment."
   authors:
-    - name: "TODO: Student name and student ID"
+    - name: "Nguyễn Tuấn Hùng - 24127173"
   github: https://github.com/NgTHung/preprocessing
   bibliography:
     - references.bib

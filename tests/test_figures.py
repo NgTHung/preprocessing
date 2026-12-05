@@ -5,8 +5,13 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 
-from preprocessing.figures import figure_alt_text, zoomable_figure_html
+from preprocessing.figures import (
+    figure_alt_text,
+    word_cloud_image,
+    zoomable_figure_html,
+)
 
 
 def make_figure(title="PM2.5 & PM10 <hourly>"):
@@ -46,3 +51,25 @@ def test_same_figure_gives_same_markup():
     first, second = make_figure(), make_figure()
     assert zoomable_figure_html(first) == zoomable_figure_html(second)
     plt.close("all")
+
+
+WORDS = {"market": 50.0, "oil": 30.0, "stocks": 20.0, "trade": 10.0, "zero": 0.0}
+
+
+def test_word_cloud_image_size_and_determinism():
+    first = word_cloud_image(WORDS, width=300, height=160)
+    second = word_cloud_image(WORDS, width=300, height=160)
+    assert first.shape == (160, 300, 4) and first.dtype == np.uint8
+    assert np.array_equal(first, second)
+    assert not np.array_equal(first, word_cloud_image(WORDS, width=300, height=160, seed=1))
+
+
+def test_word_cloud_image_draws_words_on_white():
+    image = word_cloud_image(WORDS, width=300, height=160)
+    background = (image[..., :3] == 255).all(axis=-1)
+    assert background.mean() > 0.3 and (~background).any()
+
+
+def test_word_cloud_image_without_positive_weights_is_blank():
+    image = word_cloud_image({"zero": 0.0}, width=50, height=40)
+    assert (image[..., :3] == 255).all()

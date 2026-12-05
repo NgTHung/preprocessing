@@ -23,6 +23,7 @@ from preprocessing.text_preprocessing import (
     stratified_sample,
     strip_html,
     strip_mentions_hashtags,
+    train_skipgram,
     vocabulary_change,
 )
 
@@ -42,6 +43,22 @@ def test_strip_html_keeps_link_text():
 
 def test_strip_html_without_tags_returns_text_unchanged():
     assert strip_html("profit < forecast") == "profit < forecast"
+
+
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        ("x <b>bold</b> y", "x  bold  y"),
+        ("a < b <i>c</i>", "a < b  c"),
+        ("<script>var a = 1;</script>text", "text"),
+        ("<!-- note -->kept", "kept"),
+        ("<![CDATA[raw]]>after", "raw after"),
+        ("<b>A &amp; B</b>", "A & B"),
+        ("tail <", "tail <"),
+    ],
+)
+def test_strip_html_text_nodes(markup, expected):
+    assert strip_html(markup) == expected
 
 
 def test_replace_backslashes_splits_joined_words():
@@ -191,7 +208,7 @@ def test_mean_word_vectors_zero_vector_for_all_oov_documents():
     vectors = model.transform([["zzz"], ["oil", "zzz"], []])
     assert vectors.shape == (3, 8) and vectors.dtype == np.float32
     assert not vectors[0].any() and not vectors[2].any()
-    assert np.allclose(vectors[1], model.model_.wv["oil"])
+    assert np.allclose(vectors[1], model.vectors_[model.vocabulary_["oil"]])
     assert model.n_all_oov_ == 2
 
 
@@ -222,3 +239,33 @@ def test_mean_word_vectors_do_not_depend_on_the_process_hash_seed():
         )
         outputs.append(result.stdout)
     assert outputs[0] == outputs[1]
+
+
+def test_skipgram_places_co_occurring_words_together():
+    # Two topics whose words never share a document: words of one topic should
+    # end up closer to each other than to words of the other topic.
+    rng = np.random.default_rng(0)
+    market = ["oil", "price", "stocks", "shares", "market", "trade"]
+    sport = ["team", "game", "season", "coach", "match", "league"]
+    docs = [list(rng.choice(words, size=8)) for words in [market, sport] * 300]
+    vocabulary, vectors = train_skipgram(docs, vector_size=16, window=3, min_count=1, epochs=5, sample=0, batch_size=256)
+    unit = vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+    similarity = unit @ unit.T
+    rows_a = [vocabulary[w] for w in market]
+    rows_b = [vocabulary[w] for w in sport]
+
+    def mean_off_diagonal(block):
+        return (block.sum() - np.trace(block)) / (block.size - len(block))
+
+    within = (mean_off_diagonal(similarity[np.ix_(rows_a, rows_a)]) + mean_off_diagonal(similarity[np.ix_(rows_b, rows_b)])) / 2
+    across = similarity[np.ix_(rows_a, rows_b)].mean()
+    assert within > across + 0.5
+
+
+def test_skipgram_vocabulary_order_and_min_count():
+    docs = [["b", "a", "a"], ["c", "a", "b"]]
+    vocabulary, vectors = train_skipgram(docs, vector_size=4, min_count=2, epochs=1)
+    assert vocabulary == {"a": 0, "b": 1}
+    assert vectors.shape == (2, 4) and vectors.dtype == np.float32
+    empty_vocabulary, empty = train_skipgram(docs, vector_size=4, min_count=10, epochs=1)
+    assert empty_vocabulary == {} and empty.shape == (0, 4)

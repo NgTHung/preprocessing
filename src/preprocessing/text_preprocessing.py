@@ -6,13 +6,12 @@ so applying it before cross-validation cannot leak information between folds.
 
 import html
 import re
-import warnings
 from collections import Counter
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from html.parser import HTMLParser
 
 import numpy as np
 import pandas as pd
-from bs4 import BeautifulSoup, MarkupResemblesLocatorWarning
 from scipy import sparse
 from sklearn.base import BaseEstimator, TransformerMixin
 
@@ -48,17 +47,76 @@ def repair_entities(text: str) -> str:
     return text
 
 
-def strip_html(text: str) -> str:
-    """Replace HTML tags with spaces and keep their text content.
+class _TextExtractor(HTMLParser):
+    """Collect the text content of an HTML fragment, one piece per text node.
 
-    Text without ``<`` is returned unchanged, which also keeps a literal
-    comparison such as ``profit < forecast`` intact.
+    Adjacent character data between two markup events is merged into one
+    piece, CDATA sections count as text, and the contents of ``script``,
+    ``style``, and ``template`` elements are skipped.
+    """
+
+    _SKIPPED = frozenset({"script", "style", "template"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.pieces: list[str] = []
+        self._buffer: list[str] = []
+        self._skip_depth = 0
+
+    def flush(self) -> None:
+        if self._buffer:
+            self.pieces.append("".join(self._buffer))
+            self._buffer = []
+
+    def handle_starttag(self, tag, attrs) -> None:
+        self.flush()
+        if tag in self._SKIPPED:
+            self._skip_depth += 1
+
+    def handle_startendtag(self, tag, attrs) -> None:
+        self.flush()
+
+    def handle_endtag(self, tag) -> None:
+        self.flush()
+        if tag in self._SKIPPED and self._skip_depth:
+            self._skip_depth -= 1
+
+    def handle_comment(self, data) -> None:
+        self.flush()
+
+    def handle_decl(self, decl) -> None:
+        self.flush()
+
+    def handle_pi(self, data) -> None:
+        self.flush()
+
+    def unknown_decl(self, data) -> None:
+        self.flush()
+        if data.startswith("CDATA[") and not self._skip_depth:
+            self.pieces.append(data[len("CDATA[") :])
+
+    def handle_data(self, data) -> None:
+        if not self._skip_depth:
+            self._buffer.append(data)
+
+
+def strip_html(text: str) -> str:
+    """Remove HTML tags and keep their text content, joined by single spaces.
+
+    Uses the standard library's ``html.parser``: every text node becomes one
+    piece and the pieces are joined with a space, so ``x <b>bold</b> y``
+    becomes ``x  bold  y``. Comments, declarations, and the contents of
+    ``script``, ``style``, and ``template`` elements are dropped. A ``<`` that
+    does not open a tag stays as text. Text without ``<`` is returned unchanged,
+    which also keeps a literal comparison such as ``profit < forecast`` intact.
     """
     if "<" not in text:
         return text
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", MarkupResemblesLocatorWarning)
-        return BeautifulSoup(text, "html.parser").get_text(" ")
+    parser = _TextExtractor()
+    parser.feed(text)
+    parser.close()
+    parser.flush()
+    return " ".join(parser.pieces)
 
 
 def replace_backslashes(text: str) -> str:
@@ -313,18 +371,154 @@ def sample_label_pairs(
     return pairs[:n_pairs]
 
 
+NOISE_TABLE_SIZE = 10_000_000
+
+
+def _add_rows(matrix: np.ndarray, rows: np.ndarray, weights: np.ndarray, values: np.ndarray, repeat: int = 1) -> None:
+    """Add ``weights[i] * values[i // repeat]`` to ``matrix[rows[i]]``, summing repeated rows.
+
+    A sparse matrix with one column per row of ``values`` sums the
+    contributions to each distinct target row in compiled code.
+    """
+    # Counting instead of sorting: rows are small non-negative integers.
+    present = np.zeros(len(matrix), dtype=bool)
+    present[rows] = True
+    unique_rows = np.flatnonzero(present)
+    position = np.cumsum(present)[rows] - 1
+    source = np.repeat(np.arange(len(values)), repeat)
+    spread = sparse.csr_matrix((weights, (position, source)), shape=(len(unique_rows), len(values)))
+    matrix[unique_rows] += spread @ values
+
+
+def train_skipgram(
+    docs: Sequence[Sequence[str]],
+    vector_size: int = 100,
+    window: int = 5,
+    min_count: int = 2,
+    epochs: int = 5,
+    negative: int = 5,
+    sample: float = 1e-3,
+    alpha: float = 0.025,
+    min_alpha: float = 0.0001,
+    batch_size: int = 4096,
+    seed: int = RANDOM_STATE,
+) -> tuple[dict[str, int], np.ndarray]:
+    """Train skip-gram Word2Vec with negative sampling in NumPy.
+
+    The model follows Mikolov et al. (2013). Every word ``w`` has an input
+    vector ``v_w`` and an output vector ``u_w``. For each (center, context) pair
+    within the window and ``negative`` noise words ``n_k`` drawn from the
+    unigram distribution raised to the power 0.75 (through a table of
+    ``NOISE_TABLE_SIZE`` slots), stochastic gradient ascent
+    maximizes ``log s(u_context . v_center) + sum_k log s(-u_{n_k} . v_center)``,
+    where ``s`` is the logistic function. Training follows the reference
+    implementation's choices: words seen fewer than ``min_count`` times are
+    dropped; frequent words are randomly discarded with keep probability
+    ``(sqrt(f / t) + 1) * t / f`` for count ``f`` and ``t = sample * total``;
+    each center word draws its own window size from 1 to ``window``; and the
+    learning rate falls linearly from ``alpha`` to ``min_alpha``. Pairs are
+    shuffled and updated in mini-batches of ``batch_size``, so a word that
+    appears several times in a batch receives the sum of its gradients.
+    Vectors are float32.
+
+    Every random choice comes from ``np.random.default_rng(seed)`` and the
+    vocabulary is ordered by count and then alphabetically, so the same inputs
+    and seed give the same vectors in every process.
+
+    Args:
+        docs: Tokenized documents. Context windows never cross documents.
+        vector_size, window, min_count, epochs, negative, sample, alpha,
+            min_alpha, batch_size: Training settings described above.
+        seed: Seed for initialization, subsampling, windows, negatives, and
+            pair order.
+
+    Returns:
+        ``(vocabulary, vectors)``: a mapping from word to row and the float32
+        input vectors, one row per vocabulary word. Both are empty when no word
+        reaches ``min_count``.
+    """
+    rng = np.random.default_rng(seed)
+    counts = Counter(token for doc in docs for token in doc)
+    words = sorted((w for w, c in counts.items() if c >= min_count), key=lambda w: (-counts[w], w))
+    vocabulary = {word: row for row, word in enumerate(words)}
+    if not words:
+        return vocabulary, np.zeros((0, vector_size), dtype=np.float32)
+    frequency = np.array([counts[w] for w in words], dtype=np.float64)
+
+    # Flatten the documents into one id stream with a document id per position.
+    encoded = [np.array([vocabulary[t] for t in doc if t in vocabulary], dtype=np.int64) for doc in docs]
+    ids = np.concatenate(encoded) if encoded else np.zeros(0, dtype=np.int64)
+    doc_of = np.repeat(np.arange(len(encoded)), [len(e) for e in encoded])
+
+    threshold = sample * frequency.sum()
+    keep_probability = (
+        np.minimum(1.0, (np.sqrt(frequency / threshold) + 1) * threshold / frequency)
+        if sample > 0
+        else np.ones_like(frequency)
+    )
+    # Noise words come from a table in which each word fills a share of slots
+    # proportional to count**0.75, as in the original word2vec implementation.
+    noise_weight = frequency**0.75
+    noise_table = np.repeat(
+        np.arange(len(words)),
+        np.maximum(1, np.round(noise_weight / noise_weight.sum() * NOISE_TABLE_SIZE)).astype(np.int64),
+    )
+
+    input_vectors = ((rng.random((len(words), vector_size)) - 0.5) / vector_size).astype(np.float32)
+    output_vectors = np.zeros((len(words), vector_size), dtype=np.float32)
+
+    def epoch_pairs() -> np.ndarray:
+        kept = rng.random(len(ids)) < keep_probability[ids]
+        stream, docs_kept = ids[kept], doc_of[kept]
+        span = window - rng.integers(0, window, size=len(stream))  # 1..window per center
+        centers, contexts = [], []
+        for offset in range(1, window + 1):
+            same_doc = docs_kept[offset:] == docs_kept[:-offset]
+            # Right context of the earlier word and left context of the later word.
+            right = same_doc & (span[:-offset] >= offset)
+            left = same_doc & (span[offset:] >= offset)
+            centers += [stream[:-offset][right], stream[offset:][left]]
+            contexts += [stream[offset:][right], stream[:-offset][left]]
+        pairs = np.column_stack([np.concatenate(centers), np.concatenate(contexts)])
+        return pairs[rng.permutation(len(pairs))]
+
+    total_batches = None
+    step = 0
+    for _ in range(epochs):
+        pairs = epoch_pairs()
+        if total_batches is None:
+            # The schedule assumes every epoch yields about as many pairs as the first.
+            total_batches = max(1, epochs * int(np.ceil(len(pairs) / batch_size)))
+        for start in range(0, len(pairs), batch_size):
+            rate = alpha - (alpha - min_alpha) * min(step / total_batches, 1.0)
+            step += 1
+            center, context = pairs[start : start + batch_size].T
+            noise = noise_table[rng.integers(0, len(noise_table), size=(len(center), negative))]
+            targets = np.column_stack([context, noise])  # first column is the true context
+            labels = np.zeros(targets.shape, dtype=np.float32)
+            labels[:, 0] = 1.0
+            v = input_vectors[center]
+            u = output_vectors[targets]
+            scores = 1.0 / (1.0 + np.exp(-np.einsum("bd,bkd->bk", v, u)))
+            gradient = ((labels - scores) * rate).astype(np.float32)
+            _add_rows(input_vectors, center, np.ones(len(center), dtype=np.float32), np.einsum("bk,bkd->bd", gradient, u))
+            _add_rows(output_vectors, targets.ravel(), gradient.ravel(), v, repeat=targets.shape[1])
+    return vocabulary, input_vectors
+
+
 class MeanWordVectors(BaseEstimator, TransformerMixin):
     """Train Word2Vec on tokenized documents and average word vectors per document.
 
-    ``fit`` trains gensim Word2Vec with one worker thread and a fixed seed, which
-    makes training deterministic; with several workers the update order, and so
-    the vectors, would vary between runs. ``transform`` returns the mean of a document's
-    in-vocabulary word vectors as float32. A document with no in-vocabulary
-    token, or no tokens, gets the zero vector; the number of such documents in
-    the last ``transform`` call is stored as ``n_all_oov_``.
+    ``fit`` trains skip-gram Word2Vec with negative sampling through
+    :func:`train_skipgram`, which is seeded and deterministic. ``transform``
+    returns the mean of a document's in-vocabulary word vectors as float32. A
+    document with no in-vocabulary token, or no tokens, gets the zero vector;
+    the number of such documents in the last ``transform`` call is stored as
+    ``n_all_oov_``.
 
     Inputs are lists of token lists, so the transformer can sit in a
-    scikit-learn pipeline and is refitted on each training fold.
+    scikit-learn pipeline and is refitted on each training fold. After ``fit``,
+    ``vocabulary_`` maps each word to its row of ``vectors_``.
     """
 
     def __init__(
@@ -344,28 +538,25 @@ class MeanWordVectors(BaseEstimator, TransformerMixin):
         self.seed = seed
 
     def fit(self, docs: Sequence[Sequence[str]], y=None) -> "MeanWordVectors":
-        from gensim.models import Word2Vec
-
-        self.model_ = Word2Vec(
-            sentences=[list(doc) for doc in docs],
+        if self.sg != 1:
+            raise ValueError("only skip-gram (sg=1) is implemented")
+        self.vocabulary_, self.vectors_ = train_skipgram(
+            docs,
             vector_size=self.vector_size,
             window=self.window,
             min_count=self.min_count,
             epochs=self.epochs,
-            sg=self.sg,
             seed=self.seed,
-            workers=1,
         )
         return self
 
     def transform(self, docs: Sequence[Sequence[str]]) -> np.ndarray:
-        vectors = self.model_.wv
         output = np.zeros((len(docs), self.vector_size), dtype=np.float32)
         all_oov = 0
         for row, doc in enumerate(docs):
-            known = [token for token in doc if token in vectors.key_to_index]
+            known = [self.vocabulary_[token] for token in doc if token in self.vocabulary_]
             if known:
-                output[row] = vectors[known].mean(axis=0)
+                output[row] = self.vectors_[known].mean(axis=0)
             else:
                 all_oov += 1
         self.n_all_oov_ = all_oov
