@@ -93,26 +93,3 @@ PyTorch wheel, then install this package with `pip install -e .`.
 The project uses only libraries the assignment allows or names. Where those
 libraries lack a method, `src/preprocessing/` implements it: the Phillips-Perron
 test, skip-gram Word2Vec, HTML text extraction, and the word-cloud layout.
-
-## Maintenance
-
-Check the helpers before rebuilding:
-
-```powershell
-uv run --locked ruff check src tests
-uv run --locked pytest
-```
-
-When you change dependencies in `pyproject.toml`, regenerate the lock file and the
-pip export, and commit all three together:
-
-```powershell
-uv lock
-uv export --locked --no-hashes --no-emit-project --extra embeddings --output-file requirements.txt
-```
-
-The [pages workflow](.github/workflows/pages.yml) runs the same checks and build on
-a fresh runner. Pull requests only build; pushes to `main` also deploy to GitHub
-Pages (set the Pages source to GitHub Actions in the repository settings).
-[AGENTS.md](AGENTS.md) has the development rules and
-[docs/WRITING_GUIDE.md](docs/WRITING_GUIDE.md) the writing conventions.
